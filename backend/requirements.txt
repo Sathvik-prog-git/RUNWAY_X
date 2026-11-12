@@ -1,2 +1,5 @@
-# Placeholder. Backend owner: add pinned dependencies when Step 2 begins.
-# Likely: fastapi, uvicorn, pydantic
+fastapi==0.115.0
+uvicorn==0.30.6
+pydantic==2.9.2
+pytest==8.3.3
+httpx==0.27.2

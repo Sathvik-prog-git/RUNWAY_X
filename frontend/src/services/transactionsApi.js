@@ -18,7 +18,7 @@ import { MOCK_TRANSACTIONS } from "./transactionsMock.js";
  * ───────────────────────────────────────────────────────────────────────────
  * Flip USE_MOCK to false to use the real backend (proxied via vite.config.js).
  */
-export const USE_MOCK = true;
+export const USE_MOCK = false;
 
 // In-memory store so imports survive a "reload" within the session (mock mode only).
 let mockStore = [...MOCK_TRANSACTIONS];

@@ -22,3 +22,6 @@ venv/
 Thumbs.db
 .idea/
 .vscode/
+
+# Local SQLite dev database
+backend/runway.db
