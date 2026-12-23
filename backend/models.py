@@ -119,3 +119,63 @@ audit_events = Table(
     Column("created_at", BigInteger, nullable=False),
 )
 Index("idx_audit_company_time", audit_events.c.company_id, audit_events.c.created_at.desc())
+
+orders = Table(
+    "orders",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("company_id", Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False),
+    Column("order_id", String(64), nullable=False),
+    Column("counterparty", String(200), nullable=False),
+    Column("order_type", String(32), nullable=False),
+    Column("item", String(200), nullable=False),
+    Column("quantity", Numeric(14, 2), nullable=False),
+    Column("unit_price", Numeric(14, 2), nullable=False),
+    Column("total_amount", Numeric(14, 2), nullable=False),
+    Column("order_date", Date, nullable=False),
+    Column("expected_delivery", Date, nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("notes", Text, nullable=False, server_default=""),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("company_id", "order_id", name="uq_orders_company_orderid"),
+    CheckConstraint("order_type IN ('Sales Order','Purchase Order')", name="ck_orders_type"),
+    CheckConstraint("status IN ('Draft','Confirmed','In Production','Delivered','Cancelled')", name="ck_orders_status"),
+)
+Index("idx_orders_company_date", orders.c.company_id, orders.c.order_date.desc(), orders.c.order_id)
+
+manufacturing_runs = Table(
+    "manufacturing_runs",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("company_id", Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False),
+    Column("run_id", String(64), nullable=False),
+    Column("product_name", String(200), nullable=False),
+    Column("order_ref", String(64), nullable=True),
+    Column("machine_line", String(100), nullable=False, server_default="Line A"),
+    Column("batch_size", Numeric(14, 2), nullable=False),
+    Column("completed_qty", Numeric(14, 2), nullable=False, server_default="0"),
+    Column("unit_cost", Numeric(14, 2), nullable=False, server_default="0"),
+    Column("total_cost", Numeric(14, 2), nullable=False, server_default="0"),
+    Column("start_date", Date, nullable=False),
+    Column("target_date", Date, nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("company_id", "run_id", name="uq_mfg_company_runid"),
+    CheckConstraint("status IN ('Planned','In Progress','Quality Check','Completed','Delayed')", name="ck_mfg_status"),
+)
+Index("idx_mfg_company_date", manufacturing_runs.c.company_id, manufacturing_runs.c.target_date.asc(), manufacturing_runs.c.run_id)
+
+ai_chat_messages = Table(
+    "ai_chat_messages",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("company_id", Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False),
+    Column("user_id", Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
+    Column("role", String(16), nullable=False),
+    Column("content", Text, nullable=False),
+    Column("created_at", BigInteger, nullable=False),
+    CheckConstraint("role IN ('user','assistant')", name="ck_ai_chat_role"),
+)
+Index("idx_ai_chat_company_time", ai_chat_messages.c.company_id, ai_chat_messages.c.id.asc())

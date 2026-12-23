@@ -24,8 +24,11 @@ from config import Settings, load_settings
 from db import connection, init_db
 from logging_config import RequestContextMiddleware, configure_logging
 from register_routes import router as register_router
+from routers.ai import router as ai_router
 from routers.dashboard import router as dashboard_router
 from routers.forecast import router as forecast_router
+from routers.manufacturing import router as manufacturing_router
+from routers.orders import router as orders_router
 from routers.transactions import router as transactions_router
 from security import LoginThrottle
 
@@ -89,6 +92,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(transactions_router)
     app.include_router(forecast_router)
     app.include_router(dashboard_router)
+    app.include_router(orders_router)
+    app.include_router(manufacturing_router)
+    app.include_router(ai_router)
 
     @app.get("/api/health")
     def health():

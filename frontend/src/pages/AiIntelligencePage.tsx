@@ -1,16 +1,26 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { BrainCircuit, Loader2, RefreshCw, Sparkles } from "lucide-react";
+import { AlertTriangle, BrainCircuit, Info, Lightbulb, Loader2, MessageSquareText, OctagonAlert, RefreshCw, Sparkles } from "lucide-react";
 import Panel from "../components/ui/Panel.jsx";
+import AiChatPanel from "../components/ai/AiChatPanel";
 import { BTN_GHOST, FIELD } from "../components/transactions/fieldStyles.js";
 import { getPredictions, getRecommendations } from "../services/forecastApi";
+import { getAiSuggestions, type AiSuggestion } from "../services/operationsApi";
 import { formatINRCompact } from "../utils/transactionUtils.js";
 import type { PredictionsResponse, RecommendationsResponse } from "../types/api";
+
+const SEVERITY_UI: Record<AiSuggestion["severity"], { icon: typeof Info; cls: string; badge: string }> = {
+  critical: { icon: OctagonAlert, cls: "border-bad/40 bg-bad/10", badge: "bg-bad/20 text-bad" },
+  warning: { icon: AlertTriangle, cls: "border-warn/40 bg-warn/10", badge: "bg-warn/20 text-warn" },
+  opportunity: { icon: Lightbulb, cls: "border-good/40 bg-good/10", badge: "bg-good/20 text-good" },
+  info: { icon: Info, cls: "border-sky-400/30 bg-navy-900/60", badge: "bg-brand-sky/20 text-brand-sky" },
+};
 
 export default function AiIntelligencePage() {
   const [days, setDays] = useState(30);
   const [recs, setRecs] = useState<RecommendationsResponse | null>(null);
   const [preds, setPreds] = useState<PredictionsResponse | null>(null);
+  const [suggestions, setSuggestions] = useState<AiSuggestion[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -18,9 +28,10 @@ export default function AiIntelligencePage() {
     setLoading(true);
     setError("");
     try {
-      const [rc, pr] = await Promise.all([getRecommendations(days), getPredictions()]);
+      const [rc, pr, sg] = await Promise.all([getRecommendations(days), getPredictions(), getAiSuggestions()]);
       setRecs(rc);
       setPreds(pr);
+      setSuggestions(sg.suggestions);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't load AI intelligence.");
     } finally {
@@ -38,7 +49,7 @@ export default function AiIntelligencePage() {
         <div>
           <h1 className="text-3xl font-semibold tracking-tight">AI Intelligence</h1>
           <p className="mt-1 text-slate-200">
-            Ranked cash-flow interventions and empirical delayed-payment predictions based strictly on your company data.
+            Proactive suggestions, live financial chat copilot, ranked interventions, and delayed-payment predictions.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -55,6 +66,47 @@ export default function AiIntelligencePage() {
       </header>
 
       {error && <p role="alert" className="rounded-lg border border-bad/40 bg-bad/10 p-3 text-sm text-red-200">{error}</p>}
+
+      {/* Interactive Chat + Proactive Suggestions */}
+      <div className="grid gap-4 xl:grid-cols-[1.2fr_1fr]">
+        <Panel title="Chat with RUNWAY X Copilot" icon={MessageSquareText}>
+          <AiChatPanel />
+        </Panel>
+
+        <Panel title="Proactive AI Suggestions" icon={Lightbulb}>
+          {loading && suggestions.length === 0 ? (
+            <p role="status" className="flex items-center gap-2 text-sm text-slate-300">
+              <Loader2 className="h-4 w-4 animate-spin" /> Generating suggestions…
+            </p>
+          ) : (
+            <ul className="max-h-[440px] space-y-3 overflow-y-auto pr-1 text-xs">
+              {suggestions.map((s) => {
+                const ui = SEVERITY_UI[s.severity] ?? SEVERITY_UI.info;
+                const Icon = ui.icon;
+                return (
+                  <li key={s.id} className={`rounded-xl border p-3.5 ${ui.cls}`}>
+                    <div className="flex items-start gap-2.5">
+                      <Icon className="mt-0.5 h-4 w-4 shrink-0 text-slate-100" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${ui.badge}`}>
+                            {s.category}
+                          </span>
+                          <p className="font-semibold text-slate-100">{s.title}</p>
+                        </div>
+                        <p className="mt-1 text-slate-300">{s.detail}</p>
+                        <Link to={s.actionTo} className="mt-2 inline-block font-medium text-brand-sky hover:text-brand-cyan">
+                          {s.actionLabel} →
+                        </Link>
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Panel>
+      </div>
 
       {loading && !recs ? (
         <p role="status" className="flex items-center gap-2 text-sm text-slate-300">

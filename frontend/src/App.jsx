@@ -10,30 +10,19 @@ import { AuthProvider } from "./components/auth/AuthContext.jsx";
 import ProtectedRoute from "./components/auth/ProtectedRoute.jsx";
 import PublicOnlyRoute from "./components/auth/PublicOnlyRoute.jsx";
 import ErrorBoundary from "./components/ui/ErrorBoundary";
-import { NAV_ITEMS } from "./components/layout/navItems.js";
 
-// Route-level code splitting keeps the initial JS bundle small (Recharts loads lazily).
+// All 11 sidebar routes are now live & lazily code-split.
 const DashboardPage = lazy(() => import("./pages/DashboardPage.jsx"));
 const TransactionsPage = lazy(() => import("./pages/TransactionsPage.jsx"));
 const CashFlowPage = lazy(() => import("./pages/CashFlowPage.jsx"));
+const OrdersPage = lazy(() => import("./pages/OrdersPage"));
 const ReceivablesPage = lazy(() => import("./pages/ReceivablesPage"));
 const PayablesPage = lazy(() => import("./pages/PayablesPage"));
 const AiIntelligencePage = lazy(() => import("./pages/AiIntelligencePage"));
+const ManufacturingPage = lazy(() => import("./pages/ManufacturingPage"));
 const AnalyticsPage = lazy(() => import("./pages/AnalyticsPage"));
 const ReportsPage = lazy(() => import("./pages/ReportsPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
-
-const LIVE_PATHS = new Set([
-  "/",
-  "/transactions",
-  "/cash-flow",
-  "/receivables",
-  "/payables",
-  "/ai-intelligence",
-  "/analytics",
-  "/reports",
-  "/settings",
-]);
 
 const PageLoader = () => (
   <div role="status" className="flex items-center gap-2 py-12 text-sm text-slate-300">
@@ -64,15 +53,14 @@ export default function App() {
                 <Route index element={<DashboardPage />} />
                 <Route path="transactions" element={<TransactionsPage />} />
                 <Route path="cash-flow" element={<CashFlowPage />} />
+                <Route path="orders" element={<OrdersPage />} />
                 <Route path="receivables" element={<ReceivablesPage />} />
                 <Route path="payables" element={<PayablesPage />} />
                 <Route path="ai-intelligence" element={<AiIntelligencePage />} />
+                <Route path="manufacturing" element={<ManufacturingPage />} />
                 <Route path="analytics" element={<AnalyticsPage />} />
                 <Route path="reports" element={<ReportsPage />} />
                 <Route path="settings" element={<SettingsPage />} />
-                {NAV_ITEMS.filter((n) => !LIVE_PATHS.has(n.path)).map((n) => (
-                  <Route key={n.path} path={n.path.slice(1)} element={<PlaceholderPage title={n.label} />} />
-                ))}
                 <Route path="*" element={<PlaceholderPage title="Page not found" />} />
               </Route>
             </Route>

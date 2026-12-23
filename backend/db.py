@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 """
 
-# Multi-tenant financial application tables (scoped by company_id).
+# Multi-tenant financial & operations tables (scoped by company_id).
 APP_SCHEMA = """
 CREATE TABLE IF NOT EXISTS transactions (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -83,6 +83,62 @@ CREATE TABLE IF NOT EXISTS audit_events (
 
 CREATE INDEX IF NOT EXISTS idx_audit_company_time
     ON audit_events(company_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS orders (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id           INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    order_id             TEXT    NOT NULL,
+    counterparty         TEXT    NOT NULL,
+    order_type           TEXT    NOT NULL CHECK (order_type IN ('Sales Order', 'Purchase Order')),
+    item                 TEXT    NOT NULL,
+    quantity             REAL    NOT NULL CHECK (quantity > 0),
+    unit_price           REAL    NOT NULL CHECK (unit_price > 0),
+    total_amount         REAL    NOT NULL CHECK (total_amount > 0),
+    order_date           TEXT    NOT NULL,
+    expected_delivery    TEXT    NOT NULL,
+    status               TEXT    NOT NULL CHECK (status IN ('Draft', 'Confirmed', 'In Production', 'Delivered', 'Cancelled')),
+    notes                TEXT    NOT NULL DEFAULT '',
+    created_at           TEXT    NOT NULL DEFAULT (datetime('now')),
+    updated_at           TEXT    NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (company_id, order_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_orders_company_date
+    ON orders(company_id, order_date DESC, order_id);
+
+CREATE TABLE IF NOT EXISTS manufacturing_runs (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id    INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    run_id        TEXT    NOT NULL,
+    product_name  TEXT    NOT NULL,
+    order_ref     TEXT,
+    machine_line  TEXT    NOT NULL DEFAULT 'Line A',
+    batch_size    REAL    NOT NULL CHECK (batch_size > 0),
+    completed_qty REAL    NOT NULL DEFAULT 0 CHECK (completed_qty >= 0),
+    unit_cost     REAL    NOT NULL DEFAULT 0 CHECK (unit_cost >= 0),
+    total_cost    REAL    NOT NULL DEFAULT 0 CHECK (total_cost >= 0),
+    start_date    TEXT    NOT NULL,
+    target_date   TEXT    NOT NULL,
+    status        TEXT    NOT NULL CHECK (status IN ('Planned', 'In Progress', 'Quality Check', 'Completed', 'Delayed')),
+    created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+    updated_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (company_id, run_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mfg_company_date
+    ON manufacturing_runs(company_id, target_date ASC, run_id);
+
+CREATE TABLE IF NOT EXISTS ai_chat_messages (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    user_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    role       TEXT    NOT NULL CHECK (role IN ('user', 'assistant')),
+    content    TEXT    NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_chat_company_time
+    ON ai_chat_messages(company_id, id ASC);
 """
 
 
@@ -108,7 +164,7 @@ def connection(path: str) -> Iterator[sqlite3.Connection]:
 
 
 def ensure_app_tables(conn: sqlite3.Connection) -> None:
-    """Idempotently create multi-tenant financial tables (transactions, settings, audit_events)."""
+    """Idempotently create multi-tenant financial, operations, and AI tables."""
     conn.executescript(APP_SCHEMA)
 
 

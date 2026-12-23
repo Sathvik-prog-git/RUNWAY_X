@@ -197,3 +197,185 @@ class OpeningBalanceIn(BaseModel):
 class OpeningBalance(BaseModel):
     amount: Optional[float]
     isSet: bool
+
+
+# ── Orders ───────────────────────────────────────────────────────────────────
+
+OrderType = Literal["Sales Order", "Purchase Order"]
+OrderStatus = Literal["Draft", "Confirmed", "In Production", "Delivered", "Cancelled"]
+
+
+class OrderIn(BaseModel):
+    orderId: str = Field(min_length=1, max_length=64)
+    counterparty: str = Field(min_length=1, max_length=200)
+    orderType: OrderType
+    item: str = Field(min_length=1, max_length=200)
+    quantity: float = Field(gt=0, lt=1_000_000_000)
+    unitPrice: float = Field(gt=0, lt=1_000_000_000)
+    orderDate: date
+    expectedDelivery: date
+    status: OrderStatus = "Confirmed"
+    notes: str = Field(default="", max_length=500)
+
+    @field_validator("orderId", "counterparty", "item")
+    @classmethod
+    def _strip_required(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("must not be empty")
+        return v
+
+    @model_validator(mode="after")
+    def _check_delivery(self):
+        if self.expectedDelivery < self.orderDate:
+            raise ValueError("expectedDelivery cannot be before orderDate")
+        return self
+
+
+class Order(OrderIn):
+    totalAmount: float
+
+
+# ── Manufacturing Runs ───────────────────────────────────────────────────────
+
+MfgStatus = Literal["Planned", "In Progress", "Quality Check", "Completed", "Delayed"]
+
+
+class ManufacturingRunIn(BaseModel):
+    runId: str = Field(min_length=1, max_length=64)
+    productName: str = Field(min_length=1, max_length=200)
+    orderRef: Optional[str] = Field(default=None, max_length=64)
+    machineLine: str = Field(default="Line A", min_length=1, max_length=100)
+    batchSize: float = Field(gt=0, lt=1_000_000_000)
+    completedQty: float = Field(default=0, ge=0, lt=1_000_000_000)
+    unitCost: float = Field(default=0, ge=0, lt=1_000_000_000)
+    startDate: date
+    targetDate: date
+    status: MfgStatus = "Planned"
+
+    @field_validator("runId", "productName", "machineLine")
+    @classmethod
+    def _strip_mfg(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("must not be empty")
+        return v
+
+    @model_validator(mode="after")
+    def _check_mfg(self):
+        if self.targetDate < self.startDate:
+            raise ValueError("targetDate cannot be before startDate")
+        if self.completedQty > self.batchSize:
+            raise ValueError("completedQty cannot exceed batchSize")
+        return self
+
+
+class ManufacturingRun(ManufacturingRunIn):
+    totalCost: float
+    progressPct: float
+
+
+# ── AI Financial Copilot ─────────────────────────────────────────────────────
+
+class AiChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("message")
+    @classmethod
+    def _strip_msg(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("message must not be empty")
+        return v
+
+
+
+# ── Orders ───────────────────────────────────────────────────────────────────
+
+OrderType = Literal["Sales Order", "Purchase Order"]
+OrderStatus = Literal["Draft", "Confirmed", "In Production", "Delivered", "Cancelled"]
+
+
+class OrderIn(BaseModel):
+    orderId: str = Field(min_length=1, max_length=64)
+    counterparty: str = Field(min_length=1, max_length=200)
+    orderType: OrderType
+    item: str = Field(min_length=1, max_length=200)
+    quantity: float = Field(gt=0, lt=1_000_000_000)
+    unitPrice: float = Field(gt=0, lt=1_000_000_000)
+    orderDate: date
+    expectedDelivery: date
+    status: OrderStatus = "Confirmed"
+    notes: str = Field(default="", max_length=500)
+
+    @field_validator("orderId", "counterparty", "item")
+    @classmethod
+    def _strip_required(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("must not be empty")
+        return v
+
+    @model_validator(mode="after")
+    def _check_delivery(self):
+        if self.expectedDelivery < self.orderDate:
+            raise ValueError("expectedDelivery cannot be before orderDate")
+        return self
+
+
+class Order(OrderIn):
+    totalAmount: float
+
+
+# ── Manufacturing Runs ───────────────────────────────────────────────────────
+
+MfgStatus = Literal["Planned", "In Progress", "Quality Check", "Completed", "Delayed"]
+
+
+class ManufacturingRunIn(BaseModel):
+    runId: str = Field(min_length=1, max_length=64)
+    productName: str = Field(min_length=1, max_length=200)
+    orderRef: Optional[str] = Field(default=None, max_length=64)
+    machineLine: str = Field(default="Line A", min_length=1, max_length=100)
+    batchSize: float = Field(gt=0, lt=1_000_000_000)
+    completedQty: float = Field(default=0, ge=0, lt=1_000_000_000)
+    unitCost: float = Field(default=0, ge=0, lt=1_000_000_000)
+    startDate: date
+    targetDate: date
+    status: MfgStatus = "Planned"
+
+    @field_validator("runId", "productName", "machineLine")
+    @classmethod
+    def _strip_mfg(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("must not be empty")
+        return v
+
+    @model_validator(mode="after")
+    def _check_mfg(self):
+        if self.targetDate < self.startDate:
+            raise ValueError("targetDate cannot be before startDate")
+        if self.completedQty > self.batchSize:
+            raise ValueError("completedQty cannot exceed batchSize")
+        return self
+
+
+class ManufacturingRun(ManufacturingRunIn):
+    totalCost: float
+    progressPct: float
+
+
+# ── AI Financial Copilot ─────────────────────────────────────────────────────
+
+class AiChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("message")
+    @classmethod
+    def _strip_msg(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("message must not be empty")
+        return v
+
