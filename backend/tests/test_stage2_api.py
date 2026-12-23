@@ -2,6 +2,13 @@ from datetime import date, timedelta
 
 import pytest
 
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from conftest import ORIGIN, register_and_login  # noqa: E402
+from main import create_app  # noqa: E402
+
 
 def _iso(days):
     return (date.today() + timedelta(days=days)).isoformat()
@@ -9,17 +16,37 @@ def _iso(days):
 
 def tx(tid, type_, amount, due_days, party=None):
     return {
-        "transactionId": tid, "party": party or tid, "type": type_, "amount": amount,
-        "invoiceDate": _iso(-30), "dueDate": _iso(due_days), "paymentDate": None, "status": None,
+        "transactionId": tid,
+        "party": party or tid,
+        "type": type_,
+        "amount": amount,
+        "invoiceDate": _iso(-30),
+        "dueDate": _iso(due_days),
+        "paymentDate": None,
+        "status": None,
     }
 
 
-@pytest.fixture()
+@pytest.fixture
+def client(settings):
+    app = create_app(settings)
+    with TestClient(app, base_url=ORIGIN) as c:
+        c.headers["Origin"] = ORIGIN
+        c.headers.update(register_and_login(c))
+        yield c
+
+
+@pytest.fixture
 def loaded(client):
-    client.post("/api/transactions/import", json={"transactions": [
-        tx("IN1", "Incoming", 1000, 20, "Acme"),
-        tx("OUT1", "Outgoing", 1500, 5, "Steel Co"),
-    ]})
+    client.post(
+        "/api/transactions/import",
+        json={
+            "transactions": [
+                tx("IN1", "Incoming", 1000, 20, "Acme"),
+                tx("OUT1", "Outgoing", 1500, 5, "Steel Co"),
+            ]
+        },
+    )
     return client
 
 
@@ -53,11 +80,14 @@ def test_simulate_endpoint_and_bad_input(loaded):
     loaded.put("/api/opening-balance", json={"amount": 100})
     body = {"days": 30, "interventions": [{"kind": "delay_supplier", "transactionId": "OUT1", "days": 30}]}
     r = loaded.post("/api/simulate", json=body)
-    assert r.status_code == 200 and r.json()["after"]["shortage_days"] <= r.json()["before"]["shortage_days"]
+    assert r.status_code == 200
+    data = r.json()
+    assert data["after"]["shortage_days"] <= data["before"]["shortage_days"]
+    assert isinstance(data["before_daily"][0]["date"], str)
     bad = {"interventions": [{"kind": "partial_payment", "transactionId": "IN1", "days": 3}]}
-    assert loaded.post("/api/simulate", json=bad).status_code == 422          # percent missing
+    assert loaded.post("/api/simulate", json=bad).status_code == 422
     wrong = {"interventions": [{"kind": "collect_earlier", "transactionId": "OUT1", "days": 3}]}
-    assert loaded.post("/api/simulate", json=wrong).status_code == 422        # wrong direction
+    assert loaded.post("/api/simulate", json=wrong).status_code == 422
 
 
 def test_recommendations_endpoint(loaded):

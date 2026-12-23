@@ -1,0 +1,61 @@
+name: RUNWAY X CI
+
+on:
+  push:
+    branches: [main, upgrade/production-foundation]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: runwayx
+          POSTGRES_USER: runway
+          POSTGRES_PASSWORD: ci-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install backend dependencies
+        run: |
+          pip install -r backend/requirements-dev.txt sqlalchemy alembic "psycopg[binary]"
+      - name: Verify Alembic migration against PostgreSQL
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+psycopg://runway:ci-password@localhost:5432/runwayx
+          SECRET_KEY: ci-only-secret-key-at-least-32-characters-long
+        run: alembic upgrade head
+      - name: Run pytest suite
+        working-directory: backend
+        run: pytest -v
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install dependencies
+        run: bun install
+      - name: TypeScript typecheck
+        run: bun run typecheck
+      - name: Build production bundle
+        run: bun run build
+      - name: Install & run Vitest unit tests
+        run: bunx vitest run

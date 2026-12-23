@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowDownLeft, ArrowUpRight, ChevronLeft, ChevronRight, SearchX } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, ChevronLeft, ChevronRight, Pencil, SearchX } from "lucide-react";
 import StatusBadge from "./StatusBadge.jsx";
 import { BTN_GHOST } from "./fieldStyles.js";
 import { daysBetween, formatDate, formatINR, todayISO } from "../../utils/transactionUtils.js";
@@ -22,7 +22,6 @@ const Amount = ({ t }) => (
   </span>
 );
 
-/** "Due 04 Nov 2026" plus "8 days late" for overdue rows. */
 function DueDate({ t, today }) {
   const late = t.status === "Overdue" ? daysBetween(t.dueDate, today) : 0;
   return (
@@ -33,12 +32,12 @@ function DueDate({ t, today }) {
   );
 }
 
-export default function TransactionTable({ rows, hasAnyData, onClearFilters }) {
+export default function TransactionTable({ rows, hasAnyData, onClearFilters, onEdit }) {
   const [page, setPage] = useState(1);
   const today = todayISO();
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
 
-  useEffect(() => setPage(1), [rows]);          // new filter result → back to page 1
+  useEffect(() => setPage(1), [rows]);
   const current = Math.min(page, pages);
   const slice = rows.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
 
@@ -48,7 +47,7 @@ export default function TransactionTable({ rows, hasAnyData, onClearFilters }) {
         <SearchX className="h-10 w-10 text-brand-sky" strokeWidth={1.5} />
         <p className="font-medium">{hasAnyData ? "No transactions match these filters" : "No transactions yet"}</p>
         <p className="max-w-sm text-sm text-slate-300">
-          {hasAnyData ? "Try a different search or widen the date range." : "Upload a CSV to add your first transactions."}
+          {hasAnyData ? "Try a different search or widen the date range." : "Upload a CSV or add your first transaction."}
         </p>
         {hasAnyData && <button type="button" onClick={onClearFilters} className={BTN_GHOST}>Clear filters</button>}
       </div>
@@ -65,6 +64,7 @@ export default function TransactionTable({ rows, hasAnyData, onClearFilters }) {
               {["Transaction ID", "Customer / Supplier", "Type", "Amount", "Invoice date", "Due date", "Payment date", "Status"].map((h) => (
                 <th key={h} scope="col" className="whitespace-nowrap py-2 pr-4 font-medium">{h}</th>
               ))}
+              {onEdit && <th scope="col" className="py-2 text-right font-medium">Actions</th>}
             </tr>
           </thead>
           <tbody>
@@ -78,6 +78,18 @@ export default function TransactionTable({ rows, hasAnyData, onClearFilters }) {
                 <td className="whitespace-nowrap py-3 pr-4"><DueDate t={t} today={today} /></td>
                 <td className="whitespace-nowrap py-3 pr-4 text-slate-200">{formatDate(t.paymentDate)}</td>
                 <td className="py-3"><StatusBadge status={t.status} /></td>
+                {onEdit && (
+                  <td className="py-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => onEdit(t)}
+                      aria-label={`Edit ${t.transactionId}`}
+                      className="inline-flex items-center gap-1 rounded-md border border-sky-400/25 px-2.5 py-1 text-xs font-medium text-brand-sky transition hover:border-brand-cyan hover:text-white"
+                    >
+                      <Pencil className="h-3 w-3" /> Edit
+                    </button>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -103,6 +115,15 @@ export default function TransactionTable({ rows, hasAnyData, onClearFilters }) {
               <div><dt className="text-slate-400">Due</dt><dd><DueDate t={t} today={today} /></dd></div>
               <div><dt className="text-slate-400">Paid</dt><dd>{formatDate(t.paymentDate)}</dd></div>
             </dl>
+            {onEdit && (
+              <button
+                type="button"
+                onClick={() => onEdit(t)}
+                className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-sky-400/25 py-1.5 text-xs font-medium text-brand-sky hover:border-brand-cyan"
+              >
+                <Pencil className="h-3.5 w-3.5" /> Edit / Delete
+              </button>
+            )}
           </li>
         ))}
       </ul>

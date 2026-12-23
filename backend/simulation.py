@@ -1,21 +1,14 @@
 """Deterministic cash-flow forecast + what-if simulation (Stage 2).
 
-No ML here: every number is a direct consequence of the stored transactions,
-the opening balance and the explicit assumptions below.
-
-Assumptions (also returned by the API so the UI can show them):
-  * Opening balance is the cash on hand at the start of today.
-  * Paid transactions (paymentDate set / status Paid) are excluded from future flows.
-  * Unpaid receivables due in the future are expected on their due date.
-  * Overdue receivables are assumed collected OVERDUE_INCOMING_LAG_DAYS from today.
-  * Unpaid payables due in the future are paid on their due date.
-  * Overdue payables are assumed to be paid today (conservative).
+Every number is a direct consequence of stored transactions, opening balance, and the explicit
+assumptions below. Optional ML payment-delay predictions can be supplied via `predictions`
+(mapping transactionId -> {"expected_date": date, "note": str}), otherwise deterministic rules apply.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
-from typing import Iterable, Optional
+from typing import Iterable
 
 OVERDUE_INCOMING_LAG_DAYS = 7
 
@@ -47,12 +40,24 @@ class DayPoint:
     outflow: float
     balance: float
 
+    def to_dict(self) -> dict:
+        return {
+            "date": self.date.isoformat(),
+            "inflow": self.inflow,
+            "outflow": self.outflow,
+            "balance": self.balance,
+        }
+
 
 def is_unpaid(t) -> bool:
     return t.paymentDate is None and t.status != "Paid"
 
 
-def build_events(txs: Iterable, today: date) -> list[CashEvent]:
+def build_events(
+    txs: Iterable,
+    today: date,
+    predictions: dict[str, dict] | None = None,
+) -> list[CashEvent]:
     events = []
     for t in txs:
         if not is_unpaid(t):
@@ -60,7 +65,11 @@ def build_events(txs: Iterable, today: date) -> list[CashEvent]:
         direction = "in" if t.type == "Incoming" else "out"
         due = t.dueDate
         note = ""
-        if due >= today:
+        pred = predictions.get(t.transactionId) if (predictions and direction == "in") else None
+        if pred and pred.get("expected_date") is not None:
+            when = max(today, pred["expected_date"])
+            note = pred.get("note", "ML-adjusted expected payment date")
+        elif due >= today:
             when = due
         elif direction == "in":
             when = today + timedelta(days=OVERDUE_INCOMING_LAG_DAYS)
@@ -68,7 +77,7 @@ def build_events(txs: Iterable, today: date) -> list[CashEvent]:
         else:
             when = today
             note = "Overdue: assumed paid today"
-        events.append(CashEvent(t.transactionId, t.party, direction, t.amount, when, due, note))
+        events.append(CashEvent(t.transactionId, t.party, direction, float(t.amount), when, due, note))
     return events
 
 
@@ -86,7 +95,9 @@ def project(opening: float, events: Iterable[CashEvent], today: date, days: int)
     points = []
     for i in range(days):
         balance += inflow[i] - outflow[i]
-        points.append(DayPoint(today + timedelta(days=i), round(inflow[i], 2), round(outflow[i], 2), round(balance, 2)))
+        points.append(
+            DayPoint(today + timedelta(days=i), round(inflow[i], 2), round(outflow[i], 2), round(balance, 2))
+        )
     return points
 
 
@@ -123,13 +134,26 @@ def apply_interventions(events: list[CashEvent], interventions, today: date) -> 
                 raise ValueError(f'partial_payment needs a receivable; "{iv.transactionId}" is outgoing')
             part = round(e.amount * iv.percent / 100, 2)
             out[idx] = replace(e, amount=round(e.amount - part, 2))
-            out.append(replace(e, amount=part, date=max(today, e.date - timedelta(days=iv.days)),
-                               note=f"Partial payment of {iv.percent:g}%"))
+            out.append(
+                replace(
+                    e,
+                    amount=part,
+                    date=max(today, e.date - timedelta(days=iv.days)),
+                    note=f"Partial payment of {iv.percent:g}%",
+                )
+            )
     return out
 
 
-def simulate(txs, opening: float, days: int, interventions, today: date) -> dict:
-    base_events = build_events(txs, today)
+def simulate(
+    txs,
+    opening: float,
+    days: int,
+    interventions,
+    today: date,
+    predictions: dict[str, dict] | None = None,
+) -> dict:
+    base_events = build_events(txs, today, predictions=predictions)
     base_points = project(opening, base_events, today, days)
     sim_points = project(opening, apply_interventions(base_events, interventions, today), today, days)
     before, after = summarize(base_points), summarize(sim_points)
@@ -139,20 +163,29 @@ def simulate(txs, opening: float, days: int, interventions, today: date) -> dict
         "eliminates_shortage": before["shortage_days"] > 0 and after["shortage_days"] == 0,
         "shortage_days_change": after["shortage_days"] - before["shortage_days"],
         "min_balance_change": round(after["min_balance"] - before["min_balance"], 2),
-        "before_daily": [p.__dict__ for p in base_points],
-        "after_daily": [p.__dict__ for p in sim_points],
+        "before_daily": [p.to_dict() for p in base_points],
+        "after_daily": [p.to_dict() for p in sim_points],
     }
 
 
-def forecast(txs, opening: float, days: int, today: date) -> dict:
-    events = build_events(txs, today)
+def forecast(
+    txs,
+    opening: float,
+    days: int,
+    today: date,
+    predictions: dict[str, dict] | None = None,
+) -> dict:
+    events = build_events(txs, today, predictions=predictions)
     points = project(opening, events, today, days)
+    assumptions = list(ASSUMPTIONS)
+    if predictions:
+        assumptions.append("Unpaid receivables with sufficient payment history use model-adjusted expected dates.")
     return {
         "as_of": today.isoformat(),
         "opening_balance": round(opening, 2),
         "days": days,
-        "assumptions": ASSUMPTIONS,
-        "daily": [{**p.__dict__, "date": p.date.isoformat()} for p in points],
+        "assumptions": assumptions,
+        "daily": [p.to_dict() for p in points],
         "summary": summarize(points),
         "incoming": _event_rows(e for e in events if e.direction == "in" and e.date < today + timedelta(days=days)),
         "outgoing": _event_rows(e for e in events if e.direction == "out" and e.date < today + timedelta(days=days)),
@@ -161,7 +194,13 @@ def forecast(txs, opening: float, days: int, today: date) -> dict:
 
 def _event_rows(events) -> list[dict]:
     return [
-        {"transactionId": e.transaction_id, "party": e.party, "amount": e.amount,
-         "date": e.date.isoformat(), "dueDate": e.original_date.isoformat(), "note": e.note}
+        {
+            "transactionId": e.transaction_id,
+            "party": e.party,
+            "amount": e.amount,
+            "date": e.date.isoformat(),
+            "dueDate": e.original_date.isoformat(),
+            "note": e.note,
+        }
         for e in sorted(events, key=lambda e: (e.date, -e.amount))
     ]

@@ -1,141 +1,120 @@
-"""RUNWAY X API entrypoint (Stages 1-2: transactions CRUD + CSV import on SQLite; forecast, risks, simulate, recommendations).
+"""RUNWAY X API entrypoint.
 
-Run locally from this folder:  uvicorn main:app --reload --port 8000
+Run from the backend folder:  uvicorn main:app --reload --port 8000
+
+Provides:
+* Authentication & company registration (/api/auth/*)
+* Multi-tenant transactions CRUD, pagination & CSV import (/api/transactions*)
+* Opening balance (/api/opening-balance)
+* Cash-flow forecast, risk analysis, what-if simulation, recommendations, predictions
+* Live dashboard aggregation (/api/dashboard*)
+* Health & readiness checks (/api/health, /api/health/ready)
 """
 from __future__ import annotations
 
-import os
-from datetime import date
+import time
+from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-import repository
-from db import get_conn
-from schemas import (
-    ImportRequest, ImportResult, OpeningBalance, OpeningBalanceIn, SimulateRequest, Transaction, TransactionIn,
-)
-import interventions as interventions_engine
-import risk
-import simulation
+from auth_routes import router as auth_router
+from config import Settings, load_settings
+from db import connection, init_db
+from logging_config import RequestContextMiddleware, configure_logging
+from register_routes import router as register_router
+from routers.dashboard import router as dashboard_router
+from routers.forecast import router as forecast_router
+from routers.transactions import router as transactions_router
+from security import LoginThrottle
 
-app = FastAPI(title="RUNWAY X API", version="0.3.0")
-
-# Comma-separated list, e.g. "https://runway-x.vercel.app,http://localhost:5173"
-_origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()]
-app.add_middleware(CORSMiddleware, allow_origins=_origins, allow_methods=["*"], allow_headers=["*"])
+API_VERSION = "0.4.0"
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
-@app.exception_handler(RequestValidationError)
-async def validation_error_handler(request: Request, exc: RequestValidationError):
-    # Frontend api clients read `detail` as a string, so flatten Pydantic errors into one message.
-    messages = []
-    for err in exc.errors():
-        loc = ".".join(str(p) for p in err["loc"] if p not in ("body", "transactions"))
-        messages.append(f"{loc or 'request'}: {err['msg']}")
-    return JSONResponse(status_code=422, content={"detail": "; ".join(messages)})
+def _origin_of(url: str | None) -> str | None:
+    if not url:
+        return None
+    parts = urlparse(url)
+    return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else None
 
 
-@app.get("/api/health")
-def health():
-    get_conn().execute("SELECT 1")
-    return {"status": "ok", "database": "sqlite"}
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or load_settings()
+    settings.validate_for_server()
+    configure_logging(settings.log_level, json_output=(settings.environment == "production"))
+    if not settings.is_postgres:
+        init_db(settings.database_path)
+
+    app = FastAPI(title="RUNWAY X API", version=API_VERSION)
+    app.state.settings = settings
+    app.state.clock = time.time  # replaced in tests to simulate time passing
+    app.state.throttle = LoginThrottle(
+        settings.login_max_failures, settings.login_window_minutes * 60, clock=lambda: app.state.clock()
+    )
+    app.state.register_throttle = LoginThrottle(
+        settings.register_max_attempts, 3600, clock=lambda: app.state.clock()
+    )
+    allowed = set(settings.allowed_origins)
+
+    @app.middleware("http")
+    async def origin_guard(request: Request, call_next):
+        """CSRF defence: state-changing requests must come from an allowed origin."""
+        if request.method in UNSAFE_METHODS:
+            origin = request.headers.get("origin") or _origin_of(request.headers.get("referer"))
+            if origin not in allowed:
+                return JSONResponse({"detail": "Request origin not allowed."}, status_code=403)
+        response = await call_next(request)
+        if request.url.path.startswith("/api/auth"):
+            response.headers["Cache-Control"] = "no-store"
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        return response
+
+    app.add_middleware(RequestContextMiddleware)
+
+    # Added last so CORS is the outermost layer (handles preflight before origin_guard).
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.allowed_origins),
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-CSRF-Token"],
+    )
+
+    app.include_router(auth_router)
+    app.include_router(register_router)
+    app.include_router(transactions_router)
+    app.include_router(forecast_router)
+    app.include_router(dashboard_router)
+
+    @app.get("/api/health")
+    def health():
+        return {"status": "ok", "version": API_VERSION}
+
+    @app.get("/api/health/ready")
+    def readiness():
+        with connection(settings.database_path) as conn:
+            conn.execute("SELECT 1").fetchone()
+        return {
+            "status": "ok",
+            "version": API_VERSION,
+            "database": "postgresql" if settings.is_postgres else "sqlite",
+        }
+
+    return app
 
 
-@app.get("/api/transactions", response_model=list[Transaction])
-def list_transactions():
-    return repository.list_transactions()
+_app: FastAPI | None = None
 
 
-@app.post("/api/transactions", response_model=Transaction, status_code=201)
-def create_transaction(body: TransactionIn):
-    if repository.exists(body.transactionId):
-        raise HTTPException(status_code=409, detail=f'transaction_id "{body.transactionId}" already exists')
-    repository.insert(body, date.today())
-    return next(t for t in repository.list_transactions() if t.transactionId == body.transactionId)
-
-
-@app.put("/api/transactions/{transaction_id}", response_model=Transaction)
-def update_transaction(transaction_id: str, body: TransactionIn):
-    if body.transactionId != transaction_id and repository.exists(body.transactionId):
-        raise HTTPException(status_code=409, detail=f'transaction_id "{body.transactionId}" already exists')
-    if not repository.exists(transaction_id):
-        raise HTTPException(status_code=404, detail="Transaction not found")
-    repository.replace(transaction_id, body, date.today())
-    return next(t for t in repository.list_transactions() if t.transactionId == body.transactionId)
-
-
-@app.delete("/api/transactions/{transaction_id}", status_code=204)
-def delete_transaction(transaction_id: str):
-    if not repository.delete(transaction_id):
-        raise HTTPException(status_code=404, detail="Transaction not found")
-
-
-@app.post("/api/transactions/import", response_model=ImportResult)
-def import_transactions(body: ImportRequest):
-    today = date.today()
-    # Rows whose transaction_id already exists are skipped (same rule as the frontend).
-    # Duplicates within the same upload: keep the first occurrence only.
-    seen: set[str] = set()
-    fresh: list[TransactionIn] = []
-    skipped = 0
-    for tx in body.transactions:
-        if tx.transactionId in seen or repository.exists(tx.transactionId):
-            skipped += 1
-            continue
-        seen.add(tx.transactionId)
-        fresh.append(tx)
-    for tx in fresh:
-        repository.insert(tx, today)
-    return ImportResult(imported=len(fresh), skipped=skipped)
-
-
-# ── Opening balance ────────────────────────────────────────────────────────────
-
-@app.get("/api/opening-balance", response_model=OpeningBalance)
-def get_opening_balance():
-    amount = repository.get_opening_balance()
-    return OpeningBalance(amount=amount, isSet=amount is not None)
-
-
-@app.put("/api/opening-balance", response_model=OpeningBalance)
-def put_opening_balance(body: OpeningBalanceIn):
-    repository.set_opening_balance(body.amount)
-    return OpeningBalance(amount=round(body.amount, 2), isSet=True)
-
-
-def _opening_or_zero() -> float:
-    # Without an opening balance the forecast is still computed (from 0) and the response says so.
-    return repository.get_opening_balance() or 0.0
-
-
-# ── Predict / Identify / Act ─────────────────────────────────────────────────
-
-@app.get("/api/forecast")
-def get_forecast(days: int = Query(30, ge=1, le=365)):
-    amount = repository.get_opening_balance()
-    result = simulation.forecast(repository.list_transactions(), amount or 0.0, days, date.today())
-    result["opening_balance_set"] = amount is not None
-    return result
-
-
-@app.get("/api/risks")
-def get_risks(days: int = Query(30, ge=1, le=365)):
-    return risk.analyze(repository.list_transactions(), _opening_or_zero(), days, date.today())
-
-
-@app.post("/api/simulate")
-def post_simulate(body: SimulateRequest):
-    try:
-        return simulation.simulate(
-            repository.list_transactions(), _opening_or_zero(), body.days, body.interventions, date.today()
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-
-
-@app.get("/api/recommendations")
-def get_recommendations(days: int = Query(30, ge=1, le=365)):
-    return interventions_engine.recommend(repository.list_transactions(), _opening_or_zero(), days, date.today())
+def __getattr__(name: str):
+    """Build the app lazily on `uvicorn main:app` so importing this module in tests needs no SECRET_KEY."""
+    global _app
+    if name == "app":
+        if _app is None:
+            _app = create_app()
+        return _app
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

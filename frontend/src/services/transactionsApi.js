@@ -1,42 +1,60 @@
 import { MOCK_TRANSACTIONS } from "./transactionsMock.js";
+import { apiRequest } from "./httpClient";
 
 /**
- * Transactions API client.
- *
- * ── FastAPI contract (for the backend owner) ───────────────────────────────
- *  GET  /api/transactions
- *       → 200 Transaction[]            (shape: see utils/transactionUtils.js)
- *       Filtering/search/pagination are done client-side today. When data grows,
- *       accept ?search=&type=&status=&from=&to=&page=&page_size= and return
- *       { items, total } instead — only this file and TransactionsPage change.
- *
- *  POST /api/transactions/import
- *       body:  { transactions: Transaction[] }
- *       → 200 { imported: number, skipped: number }
- *       → 422 { detail: string }       (validation failure; message is shown to the user)
- *       The server must re-validate: the browser check is for convenience only.
- * ───────────────────────────────────────────────────────────────────────────
- * Flip USE_MOCK to false to use the real backend (proxied via vite.config.js).
+ * Transactions API client (CRUD + server-side pagination + CSV import).
+ * Uses shared `httpClient` so session cookies and X-CSRF-Token are attached automatically.
  */
 export const USE_MOCK = false;
 
-// In-memory store so imports survive a "reload" within the session (mock mode only).
 let mockStore = [...MOCK_TRANSACTIONS];
 const wait = (value, ms = 250) => new Promise((resolve) => setTimeout(() => resolve(value), ms));
 
-async function request(path, options) {
-  const res = await fetch(`/api${path}`, { headers: { "Content-Type": "application/json" }, ...options });
-  if (!res.ok) {
-    let detail = `Request failed (${res.status})`;
-    try { const body = await res.json(); if (typeof body.detail === "string") detail = body.detail; } catch { /* keep default */ }
-    throw new Error(detail);
-  }
-  return res.json();
+export async function getTransactions(filters = {}) {
+  if (USE_MOCK) return wait([...mockStore]);
+  const params = new URLSearchParams();
+  if (filters.search) params.set("search", filters.search);
+  if (filters.type && filters.type !== "All") params.set("type", filters.type);
+  if (filters.status && filters.status !== "All") params.set("status", filters.status);
+  if (filters.from) params.set("from", filters.from);
+  if (filters.to) params.set("to", filters.to);
+  const qs = params.toString();
+  return apiRequest(`/transactions${qs ? `?${qs}` : ""}`);
 }
 
-export async function getTransactions() {
-  if (USE_MOCK) return wait([...mockStore]);
-  return request("/transactions");
+export async function getTransactionsPaged(params = {}) {
+  const qs = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== "" && v !== "All") qs.set(k, String(v));
+  });
+  return apiRequest(`/transactions/paged?${qs.toString()}`);
+}
+
+export async function createTransaction(payload) {
+  if (USE_MOCK) {
+    mockStore = [payload, ...mockStore];
+    return wait(payload);
+  }
+  return apiRequest("/transactions", { method: "POST", body: JSON.stringify(payload) });
+}
+
+export async function updateTransaction(originalId, payload) {
+  if (USE_MOCK) {
+    mockStore = mockStore.map((t) => (t.transactionId === originalId ? { ...t, ...payload } : t));
+    return wait(payload);
+  }
+  return apiRequest(`/transactions/${encodeURIComponent(originalId)}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteTransaction(transactionId) {
+  if (USE_MOCK) {
+    mockStore = mockStore.filter((t) => t.transactionId !== transactionId);
+    return wait(undefined);
+  }
+  return apiRequest(`/transactions/${encodeURIComponent(transactionId)}`, { method: "DELETE" });
 }
 
 export async function importTransactions(transactions) {
@@ -46,5 +64,5 @@ export async function importTransactions(transactions) {
     mockStore = [...fresh, ...mockStore];
     return wait({ imported: fresh.length, skipped: transactions.length - fresh.length }, 500);
   }
-  return request("/transactions/import", { method: "POST", body: JSON.stringify({ transactions }) });
+  return apiRequest("/transactions/import", { method: "POST", body: JSON.stringify({ transactions }) });
 }
