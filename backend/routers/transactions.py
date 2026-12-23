@@ -1,13 +1,12 @@
-"""Multi-tenant transaction CRUD, CSV batch import, and opening balance routes."""
+"""Multi-tenant transaction CRUD, CSV batch import, and opening balance routes (PG + SQLite)."""
 from __future__ import annotations
 
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-import repository
+import db_core
 from config import Settings
-from db import connection
 from deps import get_settings, require_tenant_read, require_tenant_write
 from schemas import (
     ImportRequest,
@@ -33,8 +32,8 @@ def list_transactions(
     settings: Settings = Depends(get_settings),
 ):
     _user, company_id = tenant
-    with connection(settings.database_path) as conn:
-        return repository.list_transactions(
+    with db_core.db_session(settings) as conn:
+        return db_core.list_transactions(
             conn, company_id, search=search, tx_type=type, status=status, date_from=date_from, date_to=date_to
         )
 
@@ -52,8 +51,8 @@ def list_transactions_paged(
     settings: Settings = Depends(get_settings),
 ):
     _user, company_id = tenant
-    with connection(settings.database_path) as conn:
-        return repository.list_transactions_paginated(
+    with db_core.db_session(settings) as conn:
+        return db_core.list_transactions_paginated(
             conn,
             company_id,
             search=search,
@@ -73,12 +72,12 @@ def create_transaction(
     settings: Settings = Depends(get_settings),
 ):
     user, company_id = tenant
-    with connection(settings.database_path) as conn:
-        if repository.exists(conn, company_id, body.transactionId):
+    with db_core.db_session(settings) as conn:
+        if db_core.tx_exists(conn, company_id, body.transactionId):
             raise HTTPException(status_code=409, detail=f'transaction_id "{body.transactionId}" already exists')
-        created = repository.insert(conn, company_id, body, date.today())
-        repository.record_audit(
-            conn, company_id, user["user_id"], "create", "transaction", created.transactionId,
+        created = db_core.insert_tx(conn, company_id, body, date.today())
+        db_core.record_audit(
+            conn, company_id, int(user["user_id"]), "create", "transaction", created.transactionId,
             {"amount": created.amount, "type": created.type},
         )
         return created
@@ -92,14 +91,14 @@ def update_transaction(
     settings: Settings = Depends(get_settings),
 ):
     user, company_id = tenant
-    with connection(settings.database_path) as conn:
-        if body.transactionId != transaction_id and repository.exists(conn, company_id, body.transactionId):
+    with db_core.db_session(settings) as conn:
+        if body.transactionId != transaction_id and db_core.tx_exists(conn, company_id, body.transactionId):
             raise HTTPException(status_code=409, detail=f'transaction_id "{body.transactionId}" already exists')
-        updated = repository.replace(conn, company_id, transaction_id, body, date.today())
+        updated = db_core.replace_tx(conn, company_id, transaction_id, body, date.today())
         if updated is None:
             raise HTTPException(status_code=404, detail="Transaction not found")
-        repository.record_audit(
-            conn, company_id, user["user_id"], "update", "transaction", updated.transactionId,
+        db_core.record_audit(
+            conn, company_id, int(user["user_id"]), "update", "transaction", updated.transactionId,
             {"previousId": transaction_id, "amount": updated.amount, "status": updated.status},
         )
         return updated
@@ -112,10 +111,10 @@ def delete_transaction(
     settings: Settings = Depends(get_settings),
 ):
     user, company_id = tenant
-    with connection(settings.database_path) as conn:
-        if not repository.delete(conn, company_id, transaction_id):
+    with db_core.db_session(settings) as conn:
+        if not db_core.delete_tx(conn, company_id, transaction_id):
             raise HTTPException(status_code=404, detail="Transaction not found")
-        repository.record_audit(conn, company_id, user["user_id"], "delete", "transaction", transaction_id)
+        db_core.record_audit(conn, company_id, int(user["user_id"]), "delete", "transaction", transaction_id)
 
 
 @router.post("/transactions/import", response_model=ImportResult)
@@ -125,10 +124,10 @@ def import_transactions(
     settings: Settings = Depends(get_settings),
 ):
     user, company_id = tenant
-    with connection(settings.database_path) as conn:
-        imported, skipped = repository.bulk_import(conn, company_id, body.transactions, date.today())
-        repository.record_audit(
-            conn, company_id, user["user_id"], "import", "transaction", None,
+    with db_core.db_session(settings) as conn:
+        imported, skipped = db_core.bulk_import_tx(conn, company_id, body.transactions, date.today())
+        db_core.record_audit(
+            conn, company_id, int(user["user_id"]), "import", "transaction", None,
             {"imported": imported, "skipped": skipped},
         )
         return ImportResult(imported=imported, skipped=skipped)
@@ -140,8 +139,8 @@ def get_opening_balance(
     settings: Settings = Depends(get_settings),
 ):
     _user, company_id = tenant
-    with connection(settings.database_path) as conn:
-        amount = repository.get_opening_balance(conn, company_id)
+    with db_core.db_session(settings) as conn:
+        amount = db_core.get_opening_balance(conn, company_id)
         return OpeningBalance(amount=amount, isSet=amount is not None)
 
 
@@ -152,10 +151,10 @@ def put_opening_balance(
     settings: Settings = Depends(get_settings),
 ):
     user, company_id = tenant
-    with connection(settings.database_path) as conn:
-        repository.set_opening_balance(conn, company_id, body.amount)
-        repository.record_audit(
-            conn, company_id, user["user_id"], "set_opening_balance", "setting", "opening_balance",
+    with db_core.db_session(settings) as conn:
+        db_core.set_opening_balance(conn, company_id, body.amount)
+        db_core.record_audit(
+            conn, company_id, int(user["user_id"]), "set_opening_balance", "setting", "opening_balance",
             {"amount": body.amount},
         )
         return OpeningBalance(amount=round(body.amount, 2), isSet=True)

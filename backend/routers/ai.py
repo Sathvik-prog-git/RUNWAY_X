@@ -1,4 +1,4 @@
-"""Proactive AI suggestions & persistent interactive financial chat copilot."""
+"""Proactive AI suggestions & persistent interactive financial chat copilot (PG + SQLite)."""
 from __future__ import annotations
 
 import time
@@ -7,29 +7,25 @@ from datetime import date
 from fastapi import APIRouter, Depends
 
 import ai_assistant
-import repository
+import db_core
 from config import Settings
-from db import connection, ensure_app_tables
 from deps import get_settings, require_tenant_read, require_tenant_write
-from routers.manufacturing import _row_to_run
-from routers.orders import _row_to_order
+from models import metadata
 from schemas import AiChatRequest
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 
 
+def _ensure_tables(settings: Settings) -> None:
+    if not settings.is_postgres:
+        metadata.create_all(db_core.get_engine(settings))
+
+
 def _load_full_context(conn, company_id: int):
-    ensure_app_tables(conn)
-    txs = repository.list_transactions(conn, company_id)
-    opening = repository.get_opening_balance(conn, company_id)
-    orders = [
-        _row_to_order(r)
-        for r in conn.execute("SELECT * FROM orders WHERE company_id = ? ORDER BY order_date DESC", (company_id,)).fetchall()
-    ]
-    runs = [
-        _row_to_run(r)
-        for r in conn.execute("SELECT * FROM manufacturing_runs WHERE company_id = ? ORDER BY target_date ASC", (company_id,)).fetchall()
-    ]
+    txs = db_core.list_transactions(conn, company_id)
+    opening = db_core.get_opening_balance(conn, company_id)
+    orders = db_core.list_orders(conn, company_id)
+    runs = db_core.list_runs(conn, company_id)
     return txs, opening, orders, runs
 
 
@@ -39,7 +35,8 @@ def get_suggestions(
     settings: Settings = Depends(get_settings),
 ):
     _user, company_id = tenant
-    with connection(settings.database_path) as conn:
+    _ensure_tables(settings)
+    with db_core.db_session(settings) as conn:
         txs, opening, orders, runs = _load_full_context(conn, company_id)
     return {
         "asOf": date.today().isoformat(),
@@ -54,18 +51,9 @@ def get_chat_history(
     settings: Settings = Depends(get_settings),
 ):
     _user, company_id = tenant
-    with connection(settings.database_path) as conn:
-        ensure_app_tables(conn)
-        rows = conn.execute(
-            "SELECT id, role, content, created_at FROM ai_chat_messages WHERE company_id = ? ORDER BY id ASC LIMIT 100",
-            (company_id,),
-        ).fetchall()
-    return {
-        "messages": [
-            {"id": r["id"], "role": r["role"], "content": r["content"], "createdAt": r["created_at"]}
-            for r in rows
-        ]
-    }
+    _ensure_tables(settings)
+    with db_core.db_session(settings) as conn:
+        return {"messages": db_core.list_chat_messages(conn, company_id)}
 
 
 @router.post("/chat")
@@ -75,20 +63,15 @@ def send_chat_message(
     settings: Settings = Depends(get_settings),
 ):
     user, company_id = tenant
+    _ensure_tables(settings)
     now = int(time.time())
-    with connection(settings.database_path) as conn:
+    with db_core.db_session(settings) as conn:
         txs, opening, orders, runs = _load_full_context(conn, company_id)
-        conn.execute(
-            "INSERT INTO ai_chat_messages (company_id, user_id, role, content, created_at) VALUES (?, ?, 'user', ?, ?)",
-            (company_id, user["user_id"], body.message, now),
-        )
+        db_core.append_chat_message(conn, company_id, int(user["user_id"]), "user", body.message, now)
         result = ai_assistant.answer_question(body.message, txs, opening, orders, runs, date.today())
-        cur = conn.execute(
-            "INSERT INTO ai_chat_messages (company_id, user_id, role, content, created_at) VALUES (?, ?, 'assistant', ?, ?)",
-            (company_id, user["user_id"], result["reply"], now),
-        )
+        msg_id = db_core.append_chat_message(conn, company_id, int(user["user_id"]), "assistant", result["reply"], now)
         return {
-            "id": int(cur.lastrowid),
+            "id": msg_id,
             "role": "assistant",
             "content": result["reply"],
             "mode": result["mode"],
@@ -103,6 +86,6 @@ def clear_chat_history(
     settings: Settings = Depends(get_settings),
 ):
     _user, company_id = tenant
-    with connection(settings.database_path) as conn:
-        ensure_app_tables(conn)
-        conn.execute("DELETE FROM ai_chat_messages WHERE company_id = ?", (company_id,))
+    _ensure_tables(settings)
+    with db_core.db_session(settings) as conn:
+        db_core.clear_chat_messages(conn, company_id)

@@ -55,7 +55,12 @@ class Settings:
     @property
     def effective_database_url(self) -> str:
         if self.database_url:
-            return self.database_url
+            url = self.database_url
+            if url.startswith("postgres://"):
+                url = "postgresql+psycopg://" + url[len("postgres://"):]
+            elif url.startswith("postgresql://"):
+                url = "postgresql+psycopg://" + url[len("postgresql://"):]
+            return url
         return f"sqlite:///{Path(self.database_path).resolve().as_posix()}"
 
     def validate_for_server(self) -> None:

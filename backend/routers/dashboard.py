@@ -1,4 +1,4 @@
-"""Dashboard endpoints serving real company financial metrics."""
+"""Dashboard endpoints serving real company financial metrics (PG + SQLite)."""
 from __future__ import annotations
 
 from datetime import date
@@ -6,18 +6,17 @@ from datetime import date
 from fastapi import APIRouter, Depends
 
 import dashboard_service
-import repository
+import db_core
 from config import Settings
-from db import connection
 from deps import get_settings, require_tenant_read
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
 
 def _compute(settings: Settings, user: dict, company_id: int) -> dict:
-    with connection(settings.database_path) as conn:
-        txs = repository.list_transactions(conn, company_id)
-        opening = repository.get_opening_balance(conn, company_id)
+    with db_core.db_session(settings) as conn:
+        txs = db_core.list_transactions(conn, company_id)
+        opening = db_core.get_opening_balance(conn, company_id)
     name = user.get("full_name") or user.get("email", "").split("@")[0]
     return dashboard_service.build_dashboard(txs, opening, date.today(), user_name=name)
 

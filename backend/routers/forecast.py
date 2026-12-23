@@ -1,4 +1,4 @@
-"""Cash-flow forecast, risk analysis, what-if simulation, recommendations, and ML predictions."""
+"""Cash-flow forecast, risk analysis, what-if simulation, recommendations, and ML predictions (PG + SQLite)."""
 from __future__ import annotations
 
 import sys
@@ -7,16 +7,14 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+import db_core
 import interventions as interventions_engine
-import repository
 import risk
 import simulation
 from config import Settings
-from db import connection
 from deps import get_settings, require_tenant_read, require_tenant_write
 from schemas import SimulateRequest
 
-# Make the repo-level `ml/` package importable cleanly.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
@@ -27,9 +25,9 @@ router = APIRouter(prefix="/api", tags=["forecast"])
 
 
 def _load_company_data(settings: Settings, company_id: int) -> tuple[list, float | None]:
-    with connection(settings.database_path) as conn:
-        txs = repository.list_transactions(conn, company_id)
-        opening = repository.get_opening_balance(conn, company_id)
+    with db_core.db_session(settings) as conn:
+        txs = db_core.list_transactions(conn, company_id)
+        opening = db_core.get_opening_balance(conn, company_id)
         return txs, opening
 
 
@@ -101,5 +99,4 @@ def get_predictions(
     _user, company_id = tenant
     txs, _amount = _load_company_data(settings, company_id)
     result = payment_model.predict_receivables(txs, date.today())
-    # Strip internal Python date objects before JSON serialization.
     return {k: v for k, v in result.items() if k != "eventOverrides"}

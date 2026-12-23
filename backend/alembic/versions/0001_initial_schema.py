@@ -1,4 +1,4 @@
-"""Initial PostgreSQL/SQLite production schema for RUNWAY X.
+"""Initial PostgreSQL/SQLite production schema for RUNWAY X (all 9 tables).
 
 Revision ID: 0001_initial_schema
 Revises:
@@ -106,8 +106,68 @@ def upgrade() -> None:
     )
     op.create_index("idx_audit_company_time", "audit_events", ["company_id", sa.text("created_at DESC")])
 
+    op.create_table(
+        "orders",
+        sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
+        sa.Column("company_id", sa.Integer(), sa.ForeignKey("companies.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("order_id", sa.String(64), nullable=False),
+        sa.Column("counterparty", sa.String(200), nullable=False),
+        sa.Column("order_type", sa.String(32), nullable=False),
+        sa.Column("item", sa.String(200), nullable=False),
+        sa.Column("quantity", sa.Numeric(14, 2), nullable=False),
+        sa.Column("unit_price", sa.Numeric(14, 2), nullable=False),
+        sa.Column("total_amount", sa.Numeric(14, 2), nullable=False),
+        sa.Column("order_date", sa.Date(), nullable=False),
+        sa.Column("expected_delivery", sa.Date(), nullable=False),
+        sa.Column("status", sa.String(24), nullable=False),
+        sa.Column("notes", sa.Text(), nullable=False, server_default=""),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.UniqueConstraint("company_id", "order_id", name="uq_orders_company_orderid"),
+        sa.CheckConstraint("order_type IN ('Sales Order','Purchase Order')", name="ck_orders_type"),
+        sa.CheckConstraint("status IN ('Draft','Confirmed','In Production','Delivered','Cancelled')", name="ck_orders_status"),
+    )
+    op.create_index("idx_orders_company_date", "orders", ["company_id", sa.text("order_date DESC"), "order_id"])
+
+    op.create_table(
+        "manufacturing_runs",
+        sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
+        sa.Column("company_id", sa.Integer(), sa.ForeignKey("companies.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("run_id", sa.String(64), nullable=False),
+        sa.Column("product_name", sa.String(200), nullable=False),
+        sa.Column("order_ref", sa.String(64), nullable=True),
+        sa.Column("machine_line", sa.String(100), nullable=False, server_default="Line A"),
+        sa.Column("batch_size", sa.Numeric(14, 2), nullable=False),
+        sa.Column("completed_qty", sa.Numeric(14, 2), nullable=False, server_default="0"),
+        sa.Column("unit_cost", sa.Numeric(14, 2), nullable=False, server_default="0"),
+        sa.Column("total_cost", sa.Numeric(14, 2), nullable=False, server_default="0"),
+        sa.Column("start_date", sa.Date(), nullable=False),
+        sa.Column("target_date", sa.Date(), nullable=False),
+        sa.Column("status", sa.String(24), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.UniqueConstraint("company_id", "run_id", name="uq_mfg_company_runid"),
+        sa.CheckConstraint("status IN ('Planned','In Progress','Quality Check','Completed','Delayed')", name="ck_mfg_status"),
+    )
+    op.create_index("idx_mfg_company_date", "manufacturing_runs", ["company_id", sa.text("target_date ASC"), "run_id"])
+
+    op.create_table(
+        "ai_chat_messages",
+        sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
+        sa.Column("company_id", sa.Integer(), sa.ForeignKey("companies.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("user_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
+        sa.Column("role", sa.String(16), nullable=False),
+        sa.Column("content", sa.Text(), nullable=False),
+        sa.Column("created_at", sa.BigInteger(), nullable=False),
+        sa.CheckConstraint("role IN ('user','assistant')", name="ck_ai_chat_role"),
+    )
+    op.create_index("idx_ai_chat_company_time", "ai_chat_messages", ["company_id", sa.text("id ASC")])
+
 
 def downgrade() -> None:
+    op.drop_table("ai_chat_messages")
+    op.drop_table("manufacturing_runs")
+    op.drop_table("orders")
     op.drop_table("audit_events")
     op.drop_table("settings")
     op.drop_table("transactions")
