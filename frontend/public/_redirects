@@ -1,0 +1,2 @@
+/api/*  https://YOUR_BACKEND_API_URL/api/:splat  200!
+/*      /index.html                               200
