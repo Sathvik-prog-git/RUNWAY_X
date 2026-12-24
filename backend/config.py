@@ -33,6 +33,9 @@ def _load_dotenv(path: Path) -> None:
 class Settings:
     secret_key: str
     database_path: str
+    database_url: str = ""               # e.g. postgresql+psycopg://user:pass@db:5432/runwayx
+    environment: str = "development"     # development | staging | production | test
+    log_level: str = "INFO"
     allowed_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
     cookie_name: str = "rx_session"
     cookie_secure: bool = False          # set COOKIE_SECURE=true when served over HTTPS
@@ -43,6 +46,22 @@ class Settings:
     remember_idle_days: int = 7          # "Remember me": inactivity limit
     login_max_failures: int = 5          # failed attempts allowed per email+IP ...
     login_window_minutes: int = 15       # ... within this window
+    register_max_attempts: int = 20      # registration attempts per IP per hour
+
+    @property
+    def is_postgres(self) -> bool:
+        return self.database_url.startswith(("postgresql://", "postgresql+", "postgres://"))
+
+    @property
+    def effective_database_url(self) -> str:
+        if self.database_url:
+            url = self.database_url
+            if url.startswith("postgres://"):
+                url = "postgresql+psycopg://" + url[len("postgres://"):]
+            elif url.startswith("postgresql://"):
+                url = "postgresql+psycopg://" + url[len("postgresql://"):]
+            return url
+        return f"sqlite:///{Path(self.database_path).resolve().as_posix()}"
 
     def validate_for_server(self) -> None:
         """Raise ValueError with a clear message if the settings are unsafe or incomplete."""
@@ -63,8 +82,17 @@ class Settings:
             o.startswith("https://") for o in self.allowed_origins
         ):
             raise ValueError("COOKIE_SECURE must be true when ALLOWED_ORIGINS contains an https:// origin.")
-        for name in ("session_hours", "session_idle_minutes", "remember_days", "remember_idle_days",
-                     "login_max_failures", "login_window_minutes"):
+        if self.environment == "production" and not self.cookie_secure:
+            raise ValueError("COOKIE_SECURE must be true when ENVIRONMENT=production.")
+        for name in (
+            "session_hours",
+            "session_idle_minutes",
+            "remember_days",
+            "remember_idle_days",
+            "login_max_failures",
+            "login_window_minutes",
+            "register_max_attempts",
+        ):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name.upper()} must be a positive number.")
 
@@ -94,14 +122,18 @@ def _env_int(name: str, default: int) -> int:
 def load_settings() -> Settings:
     _load_dotenv(BACKEND_DIR / ".env")
     defaults = Settings(secret_key="", database_path="")
-    db_path = Path(os.environ.get("DATABASE_PATH") or (BACKEND_DIR / "runway_dev.db"))
+    raw_path = os.environ.get("DATABASE_PATH") or os.environ.get("RUNWAY_DB_PATH")
+    db_path = Path(raw_path or (BACKEND_DIR / "runway_dev.db"))
     if not db_path.is_absolute():
         db_path = BACKEND_DIR / db_path
-    origins_raw = os.environ.get("ALLOWED_ORIGINS", "")
+    origins_raw = os.environ.get("ALLOWED_ORIGINS") or os.environ.get("CORS_ORIGINS", "")
     origins = tuple(o.strip().rstrip("/") for o in origins_raw.split(",") if o.strip()) or defaults.allowed_origins
     return Settings(
         secret_key=os.environ.get("SECRET_KEY", ""),
         database_path=str(db_path),
+        database_url=os.environ.get("DATABASE_URL", "").strip(),
+        environment=os.environ.get("ENVIRONMENT", defaults.environment).strip().lower(),
+        log_level=os.environ.get("LOG_LEVEL", defaults.log_level).strip().upper(),
         allowed_origins=origins,
         cookie_name=os.environ.get("SESSION_COOKIE_NAME", defaults.cookie_name),
         cookie_secure=_env_bool("COOKIE_SECURE", defaults.cookie_secure),
@@ -112,4 +144,5 @@ def load_settings() -> Settings:
         remember_idle_days=_env_int("REMEMBER_IDLE_DAYS", defaults.remember_idle_days),
         login_max_failures=_env_int("LOGIN_MAX_FAILURES", defaults.login_max_failures),
         login_window_minutes=_env_int("LOGIN_WINDOW_MINUTES", defaults.login_window_minutes),
+        register_max_attempts=_env_int("REGISTER_MAX_ATTEMPTS", defaults.register_max_attempts),
     )

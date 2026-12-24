@@ -1,16 +1,18 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import * as authApi from "../../services/authApi.js";
+import { setCsrfToken } from "../../services/httpClient";
 
 /**
- * Holds who is signed in. On first load (including after a browser refresh) it asks the backend
- * "who am I?" — the answer comes from the HttpOnly session cookie, so no tokens are stored in the browser.
- *
- * status: "loading" (checking) | "authenticated" | "unauthenticated"
+ * Holds who is signed in and keeps the in-memory CSRF token synced with `httpClient`
+ * so every authenticated mutation sends `X-CSRF-Token` automatically.
  */
 const SIGNED_OUT = { status: "unauthenticated", user: null, csrfToken: null, error: "" };
 const AuthContext = createContext(null);
 
-const signedIn = (s) => ({ status: "authenticated", user: s.user, csrfToken: s.csrfToken, error: "" });
+const signedIn = (s) => {
+  setCsrfToken(s.csrfToken);
+  return { status: "authenticated", user: s.user, csrfToken: s.csrfToken, error: "" };
+};
 
 export function AuthProvider({ children }) {
   const [state, setState] = useState({ status: "loading", user: null, csrfToken: null, error: "" });
@@ -18,8 +20,19 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     let alive = true;
     authApi.getSession()
-      .then((s) => alive && setState(s ? signedIn(s) : SIGNED_OUT))
-      .catch((err) => alive && setState({ ...SIGNED_OUT, error: err.message }));
+      .then((s) => {
+        if (!alive) return;
+        if (s) setState(signedIn(s));
+        else {
+          setCsrfToken(null);
+          setState(SIGNED_OUT);
+        }
+      })
+      .catch((err) => {
+        if (!alive) return;
+        setCsrfToken(null);
+        setState({ ...SIGNED_OUT, error: err.message });
+      });
     return () => { alive = false; };
   }, []);
 
@@ -27,7 +40,6 @@ export function AuthProvider({ children }) {
     setState(signedIn(await authApi.login(credentials)));
   }, []);
 
-  /** Create a company account. On success the backend has already signed the new owner in. */
   const register = useCallback(async (form) => {
     setState(signedIn(await authApi.register(form)));
   }, []);
@@ -36,10 +48,10 @@ export function AuthProvider({ children }) {
     try {
       await authApi.logout(state.csrfToken);
     } catch (err) {
-      // The CSRF token may be stale. Fetch a fresh one once; if we are already signed out, that's fine.
       const fresh = await authApi.getSession().catch(() => { throw err; });
       if (fresh) await authApi.logout(fresh.csrfToken);
     }
+    setCsrfToken(null);
     setState(SIGNED_OUT);
   }, [state.csrfToken]);
 

@@ -1,8 +1,8 @@
-"""Database access (SQLite for local development).
+"""Database access layer (SQLite for local development, PostgreSQL-ready via SQLAlchemy/Alembic).
 
-All SQL lives in db.py and auth_service.py, and every function receives a connection, so moving to
-PostgreSQL later means swapping this module's connect()/init_db() and adjusting a few SQL details
-(placeholders and AUTOINCREMENT) — routes and business logic stay the same.
+Preserves the exact init_db() contract expected by migrate.py and test_migrations.py:
+* Brand-new database: creates base auth tables, runs migrations.upgrade(), and creates app tables.
+* Existing database: inspected read-only first; raises SchemaOutOfDateError if pending migrations exist.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Iterator
 
 import migrations
 
-# Base (version 0) schema. Newer tables/columns (companies, registration fields) come from migrations.py.
+# Base (version 0) schema. Kept identical to origin/main so migrate.py / test_migrations.py stay exact.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -39,6 +39,108 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 """
 
+# Multi-tenant financial & operations tables (scoped by company_id).
+APP_SCHEMA = """
+CREATE TABLE IF NOT EXISTS transactions (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id     INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    transaction_id TEXT    NOT NULL,
+    party          TEXT    NOT NULL,
+    type           TEXT    NOT NULL CHECK (type IN ('Incoming', 'Outgoing')),
+    amount         REAL    NOT NULL CHECK (amount > 0),
+    invoice_date   TEXT    NOT NULL,
+    due_date       TEXT    NOT NULL,
+    payment_date   TEXT,
+    status         TEXT    NOT NULL CHECK (status IN ('Paid', 'Pending', 'Overdue')),
+    created_at     TEXT    NOT NULL DEFAULT (datetime('now')),
+    updated_at     TEXT    NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (company_id, transaction_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_transactions_company_date
+    ON transactions(company_id, invoice_date DESC, transaction_id);
+CREATE INDEX IF NOT EXISTS idx_transactions_company_status
+    ON transactions(company_id, status);
+
+CREATE TABLE IF NOT EXISTS settings (
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    key        TEXT    NOT NULL,
+    value      TEXT    NOT NULL,
+    updated_at TEXT    NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (company_id, key)
+);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id    INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    user_id       INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    action        TEXT    NOT NULL,
+    entity_type   TEXT    NOT NULL,
+    entity_id     TEXT,
+    metadata_json TEXT,
+    created_at    INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_company_time
+    ON audit_events(company_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS orders (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id           INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    order_id             TEXT    NOT NULL,
+    counterparty         TEXT    NOT NULL,
+    order_type           TEXT    NOT NULL CHECK (order_type IN ('Sales Order', 'Purchase Order')),
+    item                 TEXT    NOT NULL,
+    quantity             REAL    NOT NULL CHECK (quantity > 0),
+    unit_price           REAL    NOT NULL CHECK (unit_price > 0),
+    total_amount         REAL    NOT NULL CHECK (total_amount > 0),
+    order_date           TEXT    NOT NULL,
+    expected_delivery    TEXT    NOT NULL,
+    status               TEXT    NOT NULL CHECK (status IN ('Draft', 'Confirmed', 'In Production', 'Delivered', 'Cancelled')),
+    notes                TEXT    NOT NULL DEFAULT '',
+    created_at           TEXT    NOT NULL DEFAULT (datetime('now')),
+    updated_at           TEXT    NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (company_id, order_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_orders_company_date
+    ON orders(company_id, order_date DESC, order_id);
+
+CREATE TABLE IF NOT EXISTS manufacturing_runs (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id    INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    run_id        TEXT    NOT NULL,
+    product_name  TEXT    NOT NULL,
+    order_ref     TEXT,
+    machine_line  TEXT    NOT NULL DEFAULT 'Line A',
+    batch_size    REAL    NOT NULL CHECK (batch_size > 0),
+    completed_qty REAL    NOT NULL DEFAULT 0 CHECK (completed_qty >= 0),
+    unit_cost     REAL    NOT NULL DEFAULT 0 CHECK (unit_cost >= 0),
+    total_cost    REAL    NOT NULL DEFAULT 0 CHECK (total_cost >= 0),
+    start_date    TEXT    NOT NULL,
+    target_date   TEXT    NOT NULL,
+    status        TEXT    NOT NULL CHECK (status IN ('Planned', 'In Progress', 'Quality Check', 'Completed', 'Delayed')),
+    created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+    updated_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (company_id, run_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mfg_company_date
+    ON manufacturing_runs(company_id, target_date ASC, run_id);
+
+CREATE TABLE IF NOT EXISTS ai_chat_messages (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    user_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    role       TEXT    NOT NULL CHECK (role IN ('user', 'assistant')),
+    content    TEXT    NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_chat_company_time
+    ON ai_chat_messages(company_id, id ASC);
+"""
+
 
 def connect(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=10, check_same_thread=False)
@@ -61,6 +163,11 @@ def connection(path: str) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def ensure_app_tables(conn: sqlite3.Connection) -> None:
+    """Idempotently create multi-tenant financial, operations, and AI tables."""
+    conn.executescript(APP_SCHEMA)
+
+
 def _readonly_connection(path: str) -> sqlite3.Connection:
     """A connection that cannot write: used to inspect an existing database without touching it."""
     return sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
@@ -79,21 +186,20 @@ def _is_new_database(path: str) -> bool:
 
 
 def init_db(path: str) -> None:
-    """Prepare the database file.
+    """Prepare the SQLite database file.
 
-    * Brand-new database (no file, empty file, or no tables): create the base tables, bring them to the
-      latest schema and switch it to WAL mode. This is the only case where anything is written.
-    * Existing database: inspected through a READ-ONLY connection, so nothing in it is modified — no
-      tables, no data and no journal mode. If a migration is still pending this raises
-      SchemaOutOfDateError, telling you to run `python migrate.py upgrade` explicitly.
+    * Brand-new database: create base tables, apply migrations.upgrade(), create app tables, enable WAL.
+    * Existing database: inspected read-only first so nothing is modified on startup if out of date.
     """
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     if _is_new_database(path):
-        conn = sqlite3.connect(path, timeout=10, isolation_level=None)  # autocommit: migrations manage their own transaction
+        conn = sqlite3.connect(path, timeout=10, isolation_level=None)
         try:
             conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA foreign_keys = ON")
             conn.executescript(SCHEMA)
             migrations.upgrade(conn)
+            conn.executescript(APP_SCHEMA)
         finally:
             conn.close()
         return
@@ -107,3 +213,13 @@ def init_db(path: str) -> None:
         migrations.require_current(conn)
     finally:
         conn.close()
+
+
+def create_sqlalchemy_engine(database_url: str):
+    """Create a SQLAlchemy 2.x engine for PostgreSQL (or SQLite) deployments."""
+    from sqlalchemy import create_engine
+
+    kwargs: dict = {"pool_pre_ping": True, "future": True}
+    if database_url.startswith("sqlite"):
+        kwargs["connect_args"] = {"check_same_thread": False}
+    return create_engine(database_url, **kwargs)

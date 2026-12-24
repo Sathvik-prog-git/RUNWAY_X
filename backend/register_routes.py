@@ -1,21 +1,14 @@
-"""HTTP endpoint: POST /api/auth/register — create a company and its OWNER account, then sign the owner in.
+"""HTTP endpoint: POST /api/auth/register — create a company and its OWNER account, then sign in.
 
-Security notes
-* The role is always OWNER and the company is always brand new; neither can come from the request
-  (RegisterRequest forbids unknown fields, so `role`, `company_id`, … get a 422).
-* The same Origin allow-list check as every other POST runs in main.py before this code.
-* A duplicate email gets one generic message; the password is hashed BEFORE the database is touched,
-  so "email already used" and "success" take about the same time.
+Works natively on both PostgreSQL (production) and SQLite (local/tests) via db_core.
 """
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
+import db_core
 from auth_routes import _raw_cookie, _set_session_cookie
-from auth_service import create_session, purge_sessions, revoke_session
 from config import Settings
-from db import connection
-from registration import DuplicateEmail, DuplicateGstin, register_owner
 from schemas import RegisterRequest
 from security import csrf_token_for, hash_password
 
@@ -41,12 +34,12 @@ def register(body: RegisterRequest, request: Request, response: Response):
             detail="Too many registration attempts. Please wait a while and try again.",
             headers={"Retry-After": str(wait)},
         )
-    throttle.record_failure(client_ip)   # every attempt counts, successful or not
+    throttle.record_failure(client_ip)
 
-    password_hash = hash_password(body.password)   # slow on purpose; done before taking the database write lock
+    password_hash = hash_password(body.password)
     try:
-        with connection(settings.database_path) as conn:
-            user_id, _company_id = register_owner(
+        with db_core.db_session(settings) as conn:
+            user_id, _company_id = db_core.register_owner_record(
                 conn,
                 full_name=body.full_name,
                 email=body.email,
@@ -58,12 +51,12 @@ def register(body: RegisterRequest, request: Request, response: Response):
             )
             old = _raw_cookie(request, settings)
             if old:
-                revoke_session(conn, old, now)   # never keep a previous session
-            purge_sessions(conn, now)
-            raw = create_session(conn, settings, user_id, False, now)
-    except DuplicateEmail:
+                db_core.revoke_session_record(conn, old, now)
+            db_core.purge_sessions_records(conn, now)
+            raw = db_core.create_session_record(conn, settings, user_id, False, now)
+    except db_core.DuplicateEmailError:
         raise HTTPException(status_code=409, detail=GENERIC_DUPLICATE_ERROR) from None
-    except DuplicateGstin:
+    except db_core.DuplicateGstinError:
         raise HTTPException(status_code=409, detail=GSTIN_TAKEN_ERROR) from None
 
     _set_session_cookie(response, settings, raw, False)

@@ -1,51 +1,72 @@
+import { Suspense, lazy } from "react";
+import { Loader2 } from "lucide-react";
 import { Routes, Route } from "react-router-dom";
 import AppLayout from "./components/layout/AppLayout.jsx";
-import DashboardPage from "./pages/DashboardPage.jsx";
 import PlaceholderPage from "./pages/PlaceholderPage.jsx";
-import TransactionsPage from "./pages/TransactionsPage.jsx";
 import LoginPage from "./pages/LoginPage.jsx";
 import RegisterPage from "./pages/RegisterPage.jsx";
 import AuthShell from "./components/auth/AuthShell.jsx";
 import { AuthProvider } from "./components/auth/AuthContext.jsx";
 import ProtectedRoute from "./components/auth/ProtectedRoute.jsx";
 import PublicOnlyRoute from "./components/auth/PublicOnlyRoute.jsx";
-import { NAV_ITEMS } from "./components/layout/navItems.js";
+import ErrorBoundary from "./components/ui/ErrorBoundary";
 
-// Stand-in for signed-out pages that are not built yet (forgot password).
+// All 11 sidebar routes are now live & lazily code-split.
+const DashboardPage = lazy(() => import("./pages/DashboardPage.jsx"));
+const TransactionsPage = lazy(() => import("./pages/TransactionsPage.jsx"));
+const CashFlowPage = lazy(() => import("./pages/CashFlowPage.jsx"));
+const OrdersPage = lazy(() => import("./pages/OrdersPage"));
+const ReceivablesPage = lazy(() => import("./pages/ReceivablesPage"));
+const PayablesPage = lazy(() => import("./pages/PayablesPage"));
+const AiIntelligencePage = lazy(() => import("./pages/AiIntelligencePage"));
+const ManufacturingPage = lazy(() => import("./pages/ManufacturingPage"));
+const AnalyticsPage = lazy(() => import("./pages/AnalyticsPage"));
+const ReportsPage = lazy(() => import("./pages/ReportsPage"));
+const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+
+const PageLoader = () => (
+  <div role="status" className="flex items-center gap-2 py-12 text-sm text-slate-300">
+    <Loader2 className="h-4 w-4 animate-spin" /> Loading view…
+  </div>
+);
+
 const AuthPlaceholder = ({ title }) => (
   <AuthShell>
     <PlaceholderPage title={title} />
   </AuthShell>
 );
 
-/**
- * Route table. Each teammate replaces PlaceholderPage for their section
- * with a real page file in src/pages/ (one file per route = no merge conflicts).
- */
 export default function App() {
   return (
-    <AuthProvider>
-      <Routes>
-        {/* Signed-out pages: no sidebar / topbar. /login bounces signed-in users to the dashboard. */}
-        <Route element={<PublicOnlyRoute />}>
-          <Route path="login" element={<LoginPage />} />
-        </Route>
-        {/* /register handles "already signed in" itself so it can show its success message after sign-up. */}
-        <Route path="register" element={<RegisterPage />} />
-        <Route path="forgot-password" element={<AuthPlaceholder title="Forgot Password" />} />
+    <ErrorBoundary>
+      <AuthProvider>
+        <Suspense fallback={<PageLoader />}>
+          <Routes>
+            <Route element={<PublicOnlyRoute />}>
+              <Route path="login" element={<LoginPage />} />
+            </Route>
+            <Route path="register" element={<RegisterPage />} />
+            <Route path="forgot-password" element={<AuthPlaceholder title="Forgot Password" />} />
 
-        {/* Everything below requires a signed-in user; others are redirected to /login. */}
-        <Route element={<ProtectedRoute />}>
-          <Route element={<AppLayout />}>
-            <Route index element={<DashboardPage />} />
-            <Route path="transactions" element={<TransactionsPage />} />
-            {NAV_ITEMS.filter((n) => n.path !== "/" && n.path !== "/transactions").map((n) => (
-              <Route key={n.path} path={n.path.slice(1)} element={<PlaceholderPage title={n.label} />} />
-            ))}
-            <Route path="*" element={<PlaceholderPage title="Page not found" />} />
-          </Route>
-        </Route>
-      </Routes>
-    </AuthProvider>
+            <Route element={<ProtectedRoute />}>
+              <Route element={<AppLayout />}>
+                <Route index element={<DashboardPage />} />
+                <Route path="transactions" element={<TransactionsPage />} />
+                <Route path="cash-flow" element={<CashFlowPage />} />
+                <Route path="orders" element={<OrdersPage />} />
+                <Route path="receivables" element={<ReceivablesPage />} />
+                <Route path="payables" element={<PayablesPage />} />
+                <Route path="ai-intelligence" element={<AiIntelligencePage />} />
+                <Route path="manufacturing" element={<ManufacturingPage />} />
+                <Route path="analytics" element={<AnalyticsPage />} />
+                <Route path="reports" element={<ReportsPage />} />
+                <Route path="settings" element={<SettingsPage />} />
+                <Route path="*" element={<PlaceholderPage title="Page not found" />} />
+              </Route>
+            </Route>
+          </Routes>
+        </Suspense>
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }

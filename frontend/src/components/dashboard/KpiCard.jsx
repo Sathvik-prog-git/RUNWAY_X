@@ -7,6 +7,7 @@ const TONES = {
   blue: { chip: "bg-brand-blue/25 text-brand-sky", line: "#3b82f6" },
   violet: { chip: "bg-brand-violet/25 text-violet-300", line: "#a78bfa" },
   green: { chip: "bg-good/20 text-good", line: "#10d9a0" },
+  rose: { chip: "bg-bad/20 text-bad", line: "#f43f5e" },
 };
 
 export default function KpiCard({ label, value, change, tone = "cyan", icon, trend }) {

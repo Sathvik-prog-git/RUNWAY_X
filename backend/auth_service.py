@@ -22,13 +22,24 @@ def session_limits(settings: Settings, remember: bool) -> tuple[int, int]:
 
 
 # ── Users ────────────────────────────────────────────────────────────────────
-def create_user(conn: sqlite3.Connection, email: str, password: str, role: str, now: float) -> int:
+def create_user(
+    conn: sqlite3.Connection,
+    email: str,
+    password: str,
+    role: str,
+    now: float,
+    *,
+    company_id: int | None = None,
+    full_name: str | None = None,
+    phone: str | None = None,
+) -> int:
     """Insert a user with an Argon2-hashed password. Raises sqlite3.IntegrityError if the email exists."""
     if role not in ROLES:
         raise ValueError(f"Unknown role {role!r}.")
     cur = conn.execute(
-        "INSERT INTO users (email, password_hash, role, is_active, created_at) VALUES (?, ?, ?, 1, ?)",
-        (email, hash_password(password), role, int(now)),
+        "INSERT INTO users (email, password_hash, role, is_active, created_at, full_name, phone, company_id) "
+        "VALUES (?, ?, ?, 1, ?, ?, ?, ?)",
+        (email, hash_password(password), role, int(now), full_name, phone, company_id),
     )
     return int(cur.lastrowid)
 
@@ -63,14 +74,14 @@ def create_session(conn: sqlite3.Connection, settings: Settings, user_id: int, r
 
 
 def resolve_session(conn: sqlite3.Connection, settings: Settings, raw_token: str, now: float) -> dict | None:
-    """Return {user_id, email, role, remember, ...} for a valid session, else None.
+    """Return {user_id, email, role, company_id, full_name, remember, ...} for a valid session, else None.
 
     A session is invalid if unknown, revoked, past its absolute expiry, idle too long, or its user
     was deactivated. Expired sessions are revoked on the spot.
     """
     row = conn.execute(
         "SELECT s.id AS session_id, s.user_id, s.created_at, s.last_seen_at, s.expires_at, s.remember, "
-        "       s.revoked_at, u.email, u.role, u.is_active "
+        "       s.revoked_at, u.email, u.role, u.is_active, u.company_id, u.full_name "
         "FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?",
         (hash_token(raw_token),),
     ).fetchone()

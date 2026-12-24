@@ -1,6 +1,9 @@
 # Node / frontend
 node_modules/
 frontend/dist/
+frontend/storybook-static/
+frontend/playwright-report/
+frontend/test-results/
 *.log
 .vite/
 
@@ -12,7 +15,7 @@ venv/
 .pytest_cache/
 .ipynb_checkpoints/
 
-# Local databases
+# Local databases & backups
 backend/*.db
 backend/*.db-*
 backend/*.sqlite3
@@ -22,9 +25,11 @@ backend/backups/
 .env
 .env.*
 !.env.example
+!backend/.env.example
 
 # OS / editor
 .DS_Store
 Thumbs.db
 .idea/
 .vscode/
+.neon

@@ -1,17 +1,14 @@
 """HTTP endpoints: POST /api/auth/login, GET /api/auth/me, POST /api/auth/logout.
 
-Session model: an opaque random token lives in an HttpOnly cookie; only its SHA-256 hash is in the
-database. State-changing requests are protected by (1) the Origin allow-list check in main.py,
-(2) SameSite cookies, and (3) a per-session CSRF token sent in the X-CSRF-Token header.
+Works seamlessly against both PostgreSQL (production) and SQLite (local/tests) via db_core.
 """
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
-from auth_service import authenticate, create_session, purge_sessions, resolve_session, revoke_session
+import db_core
 from config import Settings
-from db import connection
 from schemas import LoginRequest
 from security import csrf_token_for, tokens_match
 
@@ -24,7 +21,7 @@ def _set_session_cookie(response: Response, settings: Settings, raw_token: str, 
     response.set_cookie(
         key=settings.cookie_name,
         value=raw_token,
-        max_age=settings.remember_days * 86_400 if remember else None,  # None = browser-session cookie
+        max_age=settings.remember_days * 86_400 if remember else None,
         path="/",
         httponly=True,
         secure=settings.cookie_secure,
@@ -49,13 +46,12 @@ def current_session(request: Request) -> tuple[str, dict] | None:
     raw = _raw_cookie(request, settings)
     if raw is None:
         return None
-    with connection(settings.database_path) as conn:
-        info = resolve_session(conn, settings, raw, request.app.state.clock())
+    with db_core.db_session(settings) as conn:
+        info = db_core.resolve_session_record(conn, settings, raw, request.app.state.clock())
     return (raw, info) if info else None
 
 
 def require_user(request: Request) -> dict:
-    """Dependency for future private endpoints: Depends(require_user) → 401 unless signed in."""
     found = current_session(request)
     if found is None:
         raise HTTPException(status_code=401, detail="Not authenticated.")
@@ -78,21 +74,21 @@ def login(body: LoginRequest, request: Request, response: Response):
             headers={"Retry-After": str(wait)},
         )
 
-    with connection(settings.database_path) as conn:
-        user = authenticate(conn, body.email, body.password)
+    with db_core.db_session(settings) as conn:
+        user = db_core.authenticate_user(conn, body.email, body.password)
         if user is None:
             throttle.record_failure(key)
-            raise HTTPException(status_code=401, detail=GENERIC_LOGIN_ERROR)  # same for unknown email / bad password / disabled
+            raise HTTPException(status_code=401, detail=GENERIC_LOGIN_ERROR)
         throttle.reset(key)
         old = _raw_cookie(request, settings)
         if old:
-            revoke_session(conn, old, now)  # never reuse or keep a previous session
-        purge_sessions(conn, now)
-        raw = create_session(conn, settings, user["id"], body.remember, now)
+            db_core.revoke_session_record(conn, old, now)
+        db_core.purge_sessions_records(conn, now)
+        raw = db_core.create_session_record(conn, settings, int(user["id"]), body.remember, now)
 
     _set_session_cookie(response, settings, raw, body.remember)
     return {
-        "user": {"id": user["id"], "email": user["email"], "role": user["role"]},
+        "user": {"id": int(user["id"]), "email": user["email"], "role": user["role"]},
         "csrfToken": csrf_token_for(raw, settings.secret_key),
     }
 
@@ -104,11 +100,11 @@ def me(request: Request):
     if found is None:
         resp = JSONResponse({"detail": "Not authenticated."}, status_code=401)
         if request.cookies.get(settings.cookie_name):
-            _clear_session_cookie(resp, settings)  # drop a stale/invalid cookie
+            _clear_session_cookie(resp, settings)
         return resp
     raw, info = found
     return {
-        "user": {"id": info["user_id"], "email": info["email"], "role": info["role"]},
+        "user": {"id": int(info["user_id"]), "email": info["email"], "role": info["role"]},
         "csrfToken": csrf_token_for(raw, settings.secret_key),
     }
 
@@ -123,8 +119,8 @@ def logout(request: Request):
         supplied = request.headers.get("x-csrf-token", "")
         if not supplied or not tokens_match(supplied, csrf_token_for(raw, settings.secret_key)):
             raise HTTPException(status_code=403, detail="Invalid or missing CSRF token.")
-        with connection(settings.database_path) as conn:
-            revoke_session(conn, raw, now)
-    resp = Response(status_code=204)  # idempotent: signing out when already signed out is fine
+        with db_core.db_session(settings) as conn:
+            db_core.revoke_session_record(conn, raw, now)
+    resp = Response(status_code=204)
     _clear_session_cookie(resp, settings)
     return resp
