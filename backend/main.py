@@ -4,6 +4,7 @@ Run from the backend folder:  uvicorn main:app --reload --port 8000
 """
 from __future__ import annotations
 
+import os
 import time
 from urllib.parse import urlparse
 
@@ -13,7 +14,7 @@ from fastapi.responses import JSONResponse
 
 import db_core
 from auth_routes import router as auth_router
-from config import Settings, load_settings
+from config import BACKEND_DIR, Settings, _load_dotenv, load_settings
 from db import init_db
 from logging_config import RequestContextMiddleware, configure_logging
 from register_routes import router as register_router
@@ -36,7 +37,8 @@ def _origin_of(url: str | None) -> str | None:
     return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else None
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def configure_app(app: FastAPI, settings: Settings | None = None) -> FastAPI:
+    """Attach config, database, middleware, and all routes to a FastAPI instance."""
     settings = settings or load_settings()
     settings.validate_for_server()
     configure_logging(settings.log_level, json_output=(settings.environment == "production"))
@@ -45,7 +47,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     else:
         init_db(settings.database_path)
 
-    app = FastAPI(title="RUNWAY X API", version=API_VERSION)
     app.state.settings = settings
     app.state.clock = time.time
     app.state.throttle = LoginThrottle(
@@ -105,13 +106,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-_app: FastAPI | None = None
+def create_app(settings: Settings | None = None) -> FastAPI:
+    return configure_app(FastAPI(title="RUNWAY X API", version=API_VERSION), settings)
 
 
-def __getattr__(name: str):
-    global _app
-    if name == "app":
-        if _app is None:
-            _app = create_app()
-        return _app
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+# Literal top-level FastAPI instance so Vercel's AST scanner and uvicorn always detect `main:app`.
+app = FastAPI(title="RUNWAY X API", version=API_VERSION)
+
+if os.environ.get("VERCEL"):
+    os.environ.setdefault("ENVIRONMENT", "production")
+    os.environ.setdefault("COOKIE_SECURE", "true")
+_load_dotenv(BACKEND_DIR / ".env")
+if len(os.environ.get("SECRET_KEY", "")) >= 32:
+    configure_app(app, load_settings())

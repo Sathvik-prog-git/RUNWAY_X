@@ -1,2 +1,2 @@
 [tool.vercel]
-entrypoint = "asgi:app"
+entrypoint = "main:app"
